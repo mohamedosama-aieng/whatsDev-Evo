@@ -82,7 +82,6 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
-import { registerStatusAck } from '@utils/ack-status';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
@@ -717,11 +716,6 @@ export class BaileysStartupService extends ChannelStartupService {
     });
     this.client = makeWASocket(socketConfig);
     const socket = this.client;
-    registerStatusAck(socket, (result) => {
-      const diagnostic = { ...result, observedAt: new Date().toISOString(), instance: this.instanceName, socketId };
-      if (result.event === 'wa.status.ack_failed') this.logger.warn(diagnostic);
-      else this.logger.info(diagnostic);
-    });
     let openedAt: number | undefined;
     socket.ev.on('connection.update', ({ connection, lastDisconnect }) => {
       if (!connection) return;

@@ -1,31 +1,59 @@
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 
-import type { BinaryNode, WASocket } from 'baileys';
+import type { BinaryNode } from 'baileys';
 
-import { registerStatusAck } from '../src/utils/ack-status';
-
-function fixture(fail = false) {
-  const ws = new EventEmitter();
-  const sent: BinaryNode[] = [];
-  const reports: unknown[] = [];
-  const socket = {
-    ws,
-    sendNode: async (node: BinaryNode) => {
-      if (fail) throw { output: { statusCode: 428 } };
-      sent.push(node);
-    },
-  } as unknown as Pick<WASocket, 'ws' | 'sendNode'>;
-  registerStatusAck(socket, (report) => reports.push(report));
-  const dispatch = async (attrs: Record<string, string>) => {
-    await ws.listeners('CB:status')[0]({ tag: 'status', attrs });
-  };
-  return { ws, socket, sent, reports, dispatch };
+// Exercise the installed upstream patch, including its offline queue, without opening a WhatsApp connection.
+const source = readFileSync('node_modules/baileys/lib/Socket/messages-recv.js', 'utf8');
+function section(start: string, end: string) {
+  const first = source.indexOf(start);
+  const last = source.indexOf(end, first);
+  assert.ok(first >= 0 && last > first, `Missing Baileys patch section: ${start}`);
+  return source.slice(first, last);
 }
 
-test('ACKs live statuses using transport attributes without an error code', async () => {
-  const { sent, dispatch } = fixture();
+function fixture(failedIds: string[] = []) {
+  const ws = Object.assign(new EventEmitter(), { isOpen: true });
+  const sent: BinaryNode[] = [];
+  const errors: string[] = [];
+  const events: string[] = [];
+  const context = {
+    ws,
+    sendNode: async (node: BinaryNode) => {
+      events.push(node.attrs.id);
+      if (failedIds.includes(node.attrs.id)) throw new Error('test send failure');
+      sent.push(JSON.parse(JSON.stringify(node)));
+    },
+    logger: { debug: () => undefined },
+    onUnexpectedError: (_error: unknown, where: string) => errors.push(where),
+    ev: { buffer: () => undefined, flush: () => undefined },
+    handleMessage: async () => undefined,
+    handleCall: async () => undefined,
+    handleReceipt: async () => undefined,
+    handleNotification: async () => undefined,
+  };
+  runInNewContext(
+    [
+      section('    const sendMessageAck =', '    const rejectCall ='),
+      section('    const handleStatus =', '    const handleNotification ='),
+      section('    const processNodeWithBuffer =', '    // recv a message'),
+      section("    ws.on('CB:status'", "    ws.on('CB:ack,class:message'"),
+    ].join('\n'),
+    context,
+  );
+  const dispatch = async (attrs: Record<string, string>) => {
+    await ws.listeners('CB:status')[0]({ tag: 'status', attrs });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  return { ws, sent, errors, events, dispatch };
+}
+
+test('upstream patch ACKs live statuses with all transport attributes and no error code', async () => {
+  const { ws, sent, dispatch } = fixture();
+  assert.equal(ws.listenerCount('CB:status'), 1);
   await dispatch({ id: 'live', from: 'status@broadcast', type: 'media', participant: 'sender', recipient: 'self' });
   assert.deepEqual(sent, [
     {
@@ -34,35 +62,38 @@ test('ACKs live statuses using transport attributes without an error code', asyn
         id: 'live',
         to: 'status@broadcast',
         class: 'status',
-        type: 'media',
         participant: 'sender',
         recipient: 'self',
+        type: 'media',
       },
     },
   ]);
 });
 
-test('ACKs offline and repeated statuses so pending deliveries are not stranded', async () => {
-  const { sent, reports, dispatch } = fixture();
-  await dispatch({ id: 'offline', from: 'status@broadcast', type: 'text', offline: 'true' });
-  await dispatch({ id: 'offline', from: 'status@broadcast', type: 'text', offline: 'true' });
-  assert.equal(sent.length, 2);
+test('upstream offline queue ACKs pending and repeated statuses in order', async () => {
+  const { sent, events, dispatch } = fixture();
+  await dispatch({ id: 'one', from: 'status@broadcast', type: 'text', offline: 'true' });
+  await dispatch({ id: 'two', from: 'status@broadcast', type: 'media', offline: 'true' });
+  await dispatch({ id: 'one', from: 'status@broadcast', type: 'text', offline: 'true' });
+  assert.deepEqual(events, ['one', 'two', 'one']);
+  assert.equal(sent.length, 3);
   assert.equal(sent[0].attrs.offline, undefined);
-  assert.deepEqual(reports[0], { event: 'wa.status.acked', id: 'offline', offline: true });
 });
 
-test('handles send failures without leaking a rejected event handler', async () => {
-  const { sent, reports, dispatch } = fixture(true);
-  await dispatch({ id: 'failed', from: 'status@broadcast' });
-  assert.equal(sent.length, 0);
-  assert.deepEqual(reports, [{ event: 'wa.status.ack_failed', id: 'failed', offline: false, code: 428 }]);
+test('failed offline ACK does not strand later offline statuses', async () => {
+  const { sent, errors, dispatch } = fixture(['failed']);
+  await dispatch({ id: 'failed', from: 'status@broadcast', offline: 'true' });
+  await dispatch({ id: 'next', from: 'status@broadcast', offline: 'true' });
+  assert.deepEqual(errors, ['acking status']);
+  assert.deepEqual(
+    sent.map((node) => node.attrs.id),
+    ['next'],
+  );
 });
 
-test('does not install a duplicate handler or send malformed ACKs', async () => {
-  const { socket, ws, sent, dispatch } = fixture();
-  registerStatusAck(socket, () => assert.fail('duplicate handler'));
-  assert.equal(ws.listenerCount('CB:status'), 1);
-  await dispatch({ id: 'missing-sender' });
-  await dispatch({ from: 'status@broadcast' });
+test('failed live ACK is caught rather than escaping the event handler', async () => {
+  const { sent, errors, dispatch } = fixture(['failed']);
+  await dispatch({ id: 'failed', from: 'status@broadcast', type: 'text' });
   assert.equal(sent.length, 0);
+  assert.deepEqual(errors, ['acking status']);
 });

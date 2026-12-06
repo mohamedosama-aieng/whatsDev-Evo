@@ -28,11 +28,10 @@ module.exports = {
     },
     {
       // Evolution API. Listens on 2345 (SERVER_PORT in its .env).
-      // Invoke node.exe as the binary. PM2 cannot spawn the tsx .cmd shim on
-      // Windows, while this is the same command used by `npm start`.
+      // Run the production artifact after `npm run build`, retaining .env loading.
       name: 'dkevo-evolution',
       script: 'C:/Program Files/nodejs/node.exe',
-      args: '--env-file=.env ./node_modules/tsx/dist/cli.mjs ./src/main.ts',
+      args: '--env-file=.env ./dist/main.js',
       cwd: 'F:/whatsDev-Evo/evolution-api',
       interpreter: 'none',
       watch: false,
