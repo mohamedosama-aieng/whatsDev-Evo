@@ -36,13 +36,14 @@ module.exports = {
       interpreter: 'none',
       watch: false,
       autorestart: true,
-      // Baileys holds WhatsApp sockets and media buffers; give it more room.
-      max_memory_restart: '1G',
+      // A single process owns all WhatsApp sessions; the old 1G cap caused restart loops.
+      max_memory_restart: '8G',
       restart_delay: 5000,
       min_uptime: '30s',
       max_restarts: 10,
       env: {
         NODE_ENV: 'production',
+        NODE_OPTIONS: '--max-old-space-size=6144',
       },
     },
   ],

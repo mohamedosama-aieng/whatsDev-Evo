@@ -50,7 +50,7 @@ echo.
 
 REM ---------- [3/4] Start / reload services under pm2 ----------
 echo [3/4] Starting services under pm2...
-call pm2 startOrReload ecosystem.config.js
+call pm2 startOrReload ecosystem.config.js --update-env
 if %errorlevel% neq 0 (
     echo.
     echo ERROR: pm2 failed to start the services.
